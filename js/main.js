@@ -20,6 +20,7 @@ class GasSimulation {
         this.window = null;
         this.gasDetector = null;
         this.lighter = null;
+        this.gasMask = null;
         // Fan is removed for room-based setup
         
         // Collision boundaries
@@ -34,6 +35,14 @@ class GasSimulation {
         this.particleVelocities = null;
         this.activeParticles = 0;
         
+        // Health and poisoning system
+        this.playerHealth = 100;
+        this.poisoningLevel = 0;
+        this.symptoms = [];
+        this.lastPoisoningTime = 0;
+        this.maskProtectionActive = false;
+        this.originalCameraFov = null;
+        
         // Alarm system
         this.alarmSound = null;
         this.alarmPlaying = false;
@@ -47,6 +56,16 @@ class GasSimulation {
         this.velocity = new THREE.Vector3();
         
         this.gameStarted = false;
+        
+        // Room tour system
+        this.roomTourActive = false;
+        this.tourStep = 0;
+        this.tourPoints = [];
+        this.tourTexts = [];
+        this.tourCamera = null;
+        this.tourDuration = 3000; // 3 seconds per point
+        this.tourStartTime = 0;
+        
         this.init();
     }
     
@@ -57,6 +76,7 @@ class GasSimulation {
         this.setupInteractionSystem();
         this.loadKitchenModel();
         this.loadLighterModel();
+        this.loadGasMaskModel();
         this.createGasButton();
         this.createGasParticleSystem();
         this.createSmokeEffect();
@@ -560,21 +580,88 @@ class GasSimulation {
                 window.position.set(-20.2, 4, -10);
                 window.scale.set(0.18, 0.18, 0.18);
                 
-                // Enable shadows for all meshes in the window
+                let leftPane = null;
+                let rightPane = null;
+                let windowFrame = null;
+                
+                // Find window parts by analyzing mesh names and positions
+                const allMeshes = [];
                 window.traverse((child) => {
                     if (child.isMesh) {
                         child.castShadow = true;
                         child.receiveShadow = true;
+                        
+                        const name = child.name.toLowerCase();
+                        const pos = child.position;
+                        
+                        console.log('Window mesh:', child.name, 'position:', pos, 'isMesh:', child.isMesh);
+                        
+                        // Skip ring/cross symbols - don't make them interactable
+                        if (name.includes('ring') || name.includes('+') || name.includes('cross')) {
+                            console.log('Skipping ring/cross symbol:', child.name, 'position:', pos);
+                            return; // Skip this mesh
+                        }
+                        
+                        allMeshes.push(child);
+                        
+                        // Identify window parts based on position and naming
+                        if (name.includes('frame') || name.includes('border') || name.includes('edge')) {
+                            windowFrame = child;
+                            console.log('Identified window frame:', child.name);
+                        } else if (name.includes('curtain') || name.includes('drape') || name.includes('perde')) {
+                            // Collect all curtains - don't split by position since they might have same position
+                            if (!leftPane) {
+                                leftPane = child; // First curtain
+                                console.log('Identified first curtain:', child.name, 'position:', pos);
+                            } else if (!rightPane) {
+                                rightPane = child; // Second curtain
+                                console.log('Identified second curtain:', child.name, 'position:', pos);
+                            } else {
+                                // If more than 2 curtains, add to array
+                                if (!Array.isArray(leftPane)) {
+                                    leftPane = [leftPane];
+                                }
+                                if (!Array.isArray(rightPane)) {
+                                    rightPane = [rightPane];
+                                }
+                                leftPane.push(child);
+                                console.log('Added additional curtain to left group:', child.name, 'position:', pos);
+                            }
+                        } else if (name.includes('left') || (pos.x < 0 && !name.includes('right'))) {
+                            leftPane = child;
+                            console.log('Identified left pane:', child.name, 'position:', pos);
+                        } else if (name.includes('right') || (pos.x >= 0 && !name.includes('left'))) {
+                            rightPane = child;
+                            console.log('Identified right pane:', child.name, 'position:', pos);
+                        }
                     }
                 });
                 
-                // Set up interaction data
+                // If no specific curtains found, use all meshes except frame as curtains
+                if (!leftPane && !rightPane && allMeshes.length > 1) {
+                    console.log('No specific curtains found, using all meshes as curtain parts');
+                    // Sort by position to identify left and right
+                    allMeshes.sort((a, b) => a.position.x - b.position.x);
+                    
+                    // Use first half as left, second half as right, or just use all as curtains
+                    const midPoint = Math.floor(allMeshes.length / 2);
+                    leftPane = allMeshes.slice(0, midPoint);
+                    rightPane = allMeshes.slice(midPoint);
+                    
+                    console.log('Using', leftPane.length, 'meshes as left curtains');
+                    console.log('Using', rightPane.length, 'meshes as right curtains');
+                }
+                
+                // Store window parts for later use
                 window.userData = { 
                     type: 'window', 
                     isOpen: false,
                     interactable: true,
                     originalPosition: window.position.clone(),
-                    originalRotation: window.rotation.clone()
+                    originalRotation: window.rotation.clone(),
+                    leftPane: leftPane,
+                    rightPane: rightPane,
+                    windowFrame: windowFrame
                 };
                 
                 this.window = window;
@@ -589,13 +676,20 @@ class GasSimulation {
                             interactable: true,
                             isOpen: false,
                             originalPosition: window.position.clone(),
-                            originalRotation: window.rotation.clone()
+                            originalRotation: window.rotation.clone(),
+                            leftPane: leftPane,
+                            rightPane: rightPane,
+                            windowFrame: windowFrame
                         };
                         this.interactableObjects.push(child);
                     }
                 });
                 
-                console.log('Window model loaded successfully');
+                console.log('Window model loaded successfully:', {
+                    leftPane: !!leftPane,
+                    rightPane: !!rightPane,
+                    windowFrame: !!windowFrame
+                });
             },
             (progress) => {
                 console.log('Window loading progress:', (progress.loaded / progress.total * 100) + '%');
@@ -627,6 +721,72 @@ class GasSimulation {
         };
         this.scene.add(this.door);
         this.interactableObjects.push(this.door);
+    }
+    
+    loadGasMaskModel() {
+        const loader = new GLTFLoader();
+        loader.load(
+            'assets/gas_mask.glb',
+            (gltf) => {
+                const mask = gltf.scene;
+                
+                // Position the mask in the room - more visible and larger
+                mask.position.set(-28, 4, -10);
+                mask.scale.set(1.5, 1.5, 1.5);
+                
+                // Store original position for dynamic positioning
+                mask.userData.originalPosition = mask.position.clone();
+                
+                // Enable shadows for all meshes
+                mask.traverse((child) => {
+                    if (child.isMesh) {
+                        child.castShadow = true;
+                        child.receiveShadow = true;
+                    }
+                });
+                
+                // Set up interaction data
+                mask.userData = { 
+                    type: 'gasMask', 
+                    isWorn: false,
+                    interactable: true,
+                    originalPosition: mask.position.clone(),
+                    originalRotation: mask.rotation.clone(),
+                    isDragging: false,
+                    isRotating: false
+                };
+                
+                this.gasMask = mask;
+                this.scene.add(this.gasMask);
+                this.interactableObjects.push(this.gasMask);
+                
+                // Add all child meshes to interactable objects for raycasting
+                mask.traverse((child) => {
+                    if (child.isMesh) {
+                        child.userData = {
+                            type: 'gasMask',
+                            interactable: true,
+                            isWorn: false,
+                            originalPosition: mask.position.clone(),
+                            originalRotation: mask.rotation.clone(),
+                            isDragging: false,
+                            isRotating: false
+                        };
+                        this.interactableObjects.push(child);
+                    }
+                });
+                
+                console.log('Gas mask GLB model loaded successfully');
+            },
+            (progress) => {
+                console.log('Gas mask loading progress:', (progress.loaded / progress.total * 100) + '%');
+            },
+            (error) => {
+                console.error('Error loading gas mask model:', error);
+                // Fallback to basic mask if GLB loading fails
+                this.createBasicGasMask();
+            }
+        );
     }
     
     createBasicWindow(x, y, z) {
@@ -859,6 +1019,7 @@ class GasSimulation {
         startButton.addEventListener('click', () => {
             this.gameStarted = true;
             startScreen.style.display = 'none';
+            this.startRoomTour();
             this.animate();
         });
     }
@@ -868,6 +1029,201 @@ class GasSimulation {
         gasButton.addEventListener('click', () => {
             this.toggleGasSource();
         });
+    }
+    
+    startRoomTour() {
+        this.roomTourActive = true;
+        this.tourStep = 0;
+        this.tourStartTime = Date.now();
+        this.setupTourPoints();
+        this.showTourText();
+        
+        // Store original camera position
+        this.originalCameraPosition = this.camera.position.clone();
+        this.originalCameraRotation = this.camera.rotation.clone();
+        
+        // Disable controls during tour
+        this.controls.unlock();
+        
+        // Disable PointerLockControls completely during tour
+        this.controls.enabled = false;
+        
+        console.log('Room tour started');
+    }
+    
+    setupTourPoints() {
+        // Define tour points and their descriptions
+        this.tourPoints = [
+            {
+                position: new THREE.Vector3(0, 10, 15), // Near gas source
+                target: new THREE.Vector3(-2.8, 8.3, 26),
+                text: "GAZ KAYNAĞI\nGaz kaçağının başladığı nokta.\nE tuşu ile kapatabilirsiniz.",
+                duration: 4000
+            },
+            {
+                position: new THREE.Vector3(-7, 10, -10), // 2 units left of window
+                target: new THREE.Vector3(-20.2, 4, -10),
+                text: "PENCERE\nHava almak için açabilirsiniz.\nE tuşu ile aç/kapat.",
+                duration: 4000
+            },
+            {
+                position: new THREE.Vector3(-3, 10, 10), // 3 units left, 5 units back in -z direction
+                target: new THREE.Vector3(0, 11.5, 0),
+                text: "KAPI\nHavalandırma için açabilirsiniz.\nE tuşu ile aç/kapat.",
+                duration: 4000
+            },
+            {
+                position: new THREE.Vector3(-20, 10, -5), // Near gas mask
+                target: new THREE.Vector3(-28, 4, -10),
+                text: "GAZ MASKESİ\nGazdan korunmak için takabilirsiniz.\nE tuşu ile tak/çıkart.",
+                duration: 4000
+            }
+        ];
+    }
+    
+    showTourText() {
+        const currentPoint = this.tourPoints[this.tourStep];
+        
+        // Create tour text overlay
+        const tourOverlay = document.createElement('div');
+        tourOverlay.id = 'tourOverlay';
+        tourOverlay.style.cssText = `
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0, 0, 0, 0.8);
+            color: white;
+            padding: 30px;
+            border-radius: 15px;
+            font-family: Arial, sans-serif;
+            font-size: 24px;
+            text-align: center;
+            z-index: 1000;
+            max-width: 600px;
+            border: 3px solid #ff6b35;
+            box-shadow: 0 0 30px rgba(255, 107, 53, 0.5);
+            animation: fadeIn 0.5s ease-in;
+        `;
+        
+        tourOverlay.innerHTML = `
+            <div style="font-weight: bold; margin-bottom: 15px; color: #ff6b35;">
+                ÖNEMLİ NOKTA ${this.tourStep + 1} / ${this.tourPoints.length}
+            </div>
+            <div style="white-space: pre-line; line-height: 1.6;">
+                ${currentPoint.text}
+            </div>
+            <div style="margin-top: 20px; font-size: 16px; color: #ccc;">
+                Bir sonraki noktaya ${currentPoint.duration/1000} saniye içinde geçilecek...
+            </div>
+            <button id="skipTourButton" style="
+                margin-top: 20px;
+                padding: 10px 20px;
+                background: #ff6b35;
+                color: white;
+                border: none;
+                border-radius: 8px;
+                cursor: pointer;
+                font-size: 16px;
+            ">Turu Atla</button>
+        `;
+        
+        // Remove existing overlay if any
+        const existingOverlay = document.getElementById('tourOverlay');
+        if (existingOverlay) {
+            existingOverlay.remove();
+        }
+        
+        document.body.appendChild(tourOverlay);
+        
+        // Add skip button functionality
+        document.getElementById('skipTourButton').addEventListener('click', () => {
+            this.endRoomTour();
+        });
+        
+        // Add fade-in animation
+        const style = document.createElement('style');
+        style.textContent = `
+            @keyframes fadeIn {
+                from { opacity: 0; transform: translate(-50%, -50%) scale(0.8); }
+                to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+            }
+        `;
+        document.head.appendChild(style);
+    }
+    
+    updateRoomTour() {
+        if (!this.roomTourActive) return;
+        
+        const currentTime = Date.now();
+        const currentPoint = this.tourPoints[this.tourStep];
+        const elapsed = currentTime - this.tourStartTime;
+        
+        if (elapsed >= currentPoint.duration) {
+            // Move to next point
+            this.tourStep++;
+            this.tourStartTime = currentTime;
+            
+            if (this.tourStep >= this.tourPoints.length) {
+                // Tour completed
+                this.endRoomTour();
+                return;
+            }
+            
+            // Show next point
+            this.showTourText();
+        }
+        
+        // Smooth camera movement to current point
+        const targetPoint = this.tourPoints[this.tourStep];
+        const progress = Math.min(elapsed / 1000, 1); // Smooth over 1 second
+        
+        // Update camera position
+        this.camera.position.lerpVectors(
+            this.camera.position,
+            targetPoint.position,
+            progress * 0.1
+        );
+        
+        // Calculate direction to target
+        const direction = new THREE.Vector3();
+        direction.subVectors(targetPoint.target, this.camera.position);
+        direction.normalize();
+        
+        // Create rotation matrix from direction
+        const matrix = new THREE.Matrix4();
+        matrix.lookAt(this.camera.position, targetPoint.target, new THREE.Vector3(0, 1, 0));
+        
+        // Apply rotation to camera
+        const quaternion = new THREE.Quaternion();
+        quaternion.setFromRotationMatrix(matrix);
+        this.camera.quaternion.slerp(quaternion, progress * 0.1);
+        
+        // Force update camera matrix
+        this.camera.updateMatrix();
+        this.camera.updateMatrixWorld();
+    }
+    
+    endRoomTour() {
+        this.roomTourActive = false;
+        
+        // Remove tour overlay
+        const tourOverlay = document.getElementById('tourOverlay');
+        if (tourOverlay) {
+            tourOverlay.remove();
+        }
+        
+        // Restore original camera position
+        this.camera.position.copy(this.originalCameraPosition);
+        this.camera.rotation.copy(this.originalCameraRotation);
+        
+        // Re-enable PointerLockControls
+        this.controls.enabled = true;
+        
+        // Enable controls
+        this.controls.lock();
+        
+        console.log('Room tour completed');
     }
     
     setupAlarmSound() {
@@ -992,14 +1348,19 @@ class GasSimulation {
                 break;
                 
             case 'lighter':
-                // Trigger explosion if gas is active
-                if (this.gasSourceActive) {
+                // Check gas level for victory or explosion
+                if (this.gasLevel <= 0 && !this.gasSourceActive) {
+                    // Victory condition - no gas and gas source is off
+                    this.triggerVictory();
+                } else if (this.gasSourceActive) {
+                    // Explosion if gas source is active
                     this.triggerExplosion();
                 } else {
-                    console.log('Lighter used but gas is off - no explosion');
+                    console.log('Lighter used but gas is present - no effect');
                 }
                 break;
                 
+                            
             case 'gasButton':
                 // Toggle gas source
                 this.gasSourceActive = !this.gasSourceActive;
@@ -1034,15 +1395,67 @@ class GasSimulation {
                     this.window.userData.isOpen = userData.isOpen;
                 }
                 
-                // Simply hide/show the window instead of animating
-                object.visible = !userData.isOpen;
+                // Handle window parts - hide/show left and right panes, keep frame visible
+                const windowParts = userData.leftPane || userData.rightPane || userData.windowFrame ? 
+                    userData : object.userData;
                 
-                // Also hide all child meshes
-                object.traverse((child) => {
-                    if (child.isMesh) {
-                        child.visible = !userData.isOpen;
-                    }
+                console.log('Window toggle - isOpen:', userData.isOpen);
+                console.log('Window parts found:', {
+                    leftPane: !!windowParts.leftPane,
+                    rightPane: !!windowParts.rightPane,
+                    windowFrame: !!windowParts.windowFrame
                 });
+                
+                if (windowParts.leftPane) {
+                    if (Array.isArray(windowParts.leftPane)) {
+                        // Handle array of meshes
+                        windowParts.leftPane.forEach(mesh => {
+                            mesh.visible = !userData.isOpen;
+                        });
+                        console.log('Left curtains visibility set to:', !userData.isOpen, '(', windowParts.leftPane.length, 'meshes)');
+                    } else {
+                        // Handle single mesh
+                        windowParts.leftPane.visible = !userData.isOpen;
+                        console.log('Left curtain visibility set to:', !userData.isOpen);
+                    }
+                } else {
+                    console.log('Left curtain not found!');
+                }
+                
+                if (windowParts.rightPane) {
+                    if (Array.isArray(windowParts.rightPane)) {
+                        // Handle array of meshes
+                        windowParts.rightPane.forEach(mesh => {
+                            mesh.visible = !userData.isOpen;
+                        });
+                        console.log('Right curtains visibility set to:', !userData.isOpen, '(', windowParts.rightPane.length, 'meshes)');
+                    } else {
+                        // Handle single mesh
+                        windowParts.rightPane.visible = !userData.isOpen;
+                        console.log('Right curtain visibility set to:', !userData.isOpen);
+                    }
+                } else {
+                    console.log('Right curtain not found!');
+                }
+                
+                // Keep window frame always visible
+                if (windowParts.windowFrame) {
+                    windowParts.windowFrame.visible = true;
+                }
+                
+                // Fallback: if no specific parts found, hide the entire window
+                if (!windowParts.leftPane && !windowParts.rightPane && !windowParts.windowFrame) {
+                    object.visible = !userData.isOpen;
+                    object.traverse((child) => {
+                        if (child.isMesh) {
+                            child.visible = !userData.isOpen;
+                        }
+                    });
+                }
+                break;
+                
+            case 'gasMask':
+                this.toggleGasMask();
                 break;
         }
         
@@ -1074,6 +1487,33 @@ class GasSimulation {
         
         // Play explosion sound
         this.playExplosionSound();
+    }
+    
+    triggerDeathByGas() {
+        // Stop the game
+        this.controls.unlock();
+        this.gameStarted = false;
+        
+        // Show "ÖLDÜN" message
+        this.showDeathScreen();
+        
+        // Play death sound (different from explosion)
+        this.playDeathSound();
+    }
+    
+    triggerVictory() {
+        // Stop the game
+        this.controls.unlock();
+        this.gameStarted = false;
+        
+        // Create confetti effect
+        this.createConfettiEffect();
+        
+        // Show victory message
+        this.showVictoryScreen();
+        
+        // Play victory sound
+        this.playVictorySound();
     }
     
     createExplosionEffect() {
@@ -1131,6 +1571,92 @@ class GasSimulation {
             requestAnimationFrame(() => this.animateExplosion());
         } else {
             this.scene.remove(this.explosionParticles);
+        }
+    }
+    
+    createConfettiEffect() {
+        // Create confetti particles
+        const confettiGeometry = new THREE.BufferGeometry();
+        const confettiCount = 1000;
+        const positions = new Float32Array(confettiCount * 3);
+        const colors = new Float32Array(confettiCount * 3);
+        const velocities = [];
+        
+        const confettiColors = [
+            [1, 0, 0], // Red
+            [0, 1, 0], // Green
+            [0, 0, 1], // Blue
+            [1, 1, 0], // Yellow
+            [1, 0, 1], // Magenta
+            [0, 1, 1], // Cyan
+            [1, 0.5, 0], // Orange
+            [0.5, 0, 1], // Purple
+        ];
+        
+        for (let i = 0; i < confettiCount; i++) {
+            // Start from camera position
+            positions[i * 3] = this.camera.position.x;
+            positions[i * 3 + 1] = this.camera.position.y + 2;
+            positions[i * 3 + 2] = this.camera.position.z;
+            
+            // Random colors
+            const color = confettiColors[Math.floor(Math.random() * confettiColors.length)];
+            colors[i * 3] = color[0];
+            colors[i * 3 + 1] = color[1];
+            colors[i * 3 + 2] = color[2];
+            
+            // Random velocities with upward bias
+            velocities.push({
+                x: (Math.random() - 0.5) * 8,
+                y: Math.random() * 5 + 3,
+                z: (Math.random() - 0.5) * 8
+            });
+        }
+        
+        confettiGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        confettiGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        
+        const confettiMaterial = new THREE.PointsMaterial({
+            size: 0.3,
+            transparent: true,
+            opacity: 1,
+            vertexColors: true,
+            blending: THREE.AdditiveBlending
+        });
+        
+        this.confettiParticles = new THREE.Points(confettiGeometry, confettiMaterial);
+        this.confettiParticles.userData = { velocities: velocities };
+        this.scene.add(this.confettiParticles);
+        
+        // Animate confetti
+        this.animateConfetti();
+    }
+    
+    animateConfetti() {
+        if (!this.confettiParticles) return;
+        
+        const positions = this.confettiParticles.geometry.attributes.position.array;
+        const velocities = this.confettiParticles.userData.velocities;
+        
+        for (let i = 0; i < velocities.length; i++) {
+            positions[i * 3] += velocities[i].x * 0.02;
+            positions[i * 3 + 1] += velocities[i].y * 0.02;
+            positions[i * 3 + 2] += velocities[i].z * 0.02;
+            
+            // Add gravity
+            velocities[i].y -= 0.1;
+            
+            // Add some rotation/spin effect
+            velocities[i].x += (Math.random() - 0.5) * 0.02;
+            velocities[i].z += (Math.random() - 0.5) * 0.02;
+        }
+        
+        this.confettiParticles.geometry.attributes.position.needsUpdate = true;
+        
+        // Fade out slowly
+        if (this.confettiParticles.material.opacity > 0.3) {
+            this.confettiParticles.material.opacity -= 0.002;
+            requestAnimationFrame(() => this.animateConfetti());
         }
     }
     
@@ -1192,6 +1718,78 @@ class GasSimulation {
         document.head.appendChild(style);
     }
     
+    showVictoryScreen() {
+        // Create victory screen overlay
+        const victoryScreen = document.createElement('div');
+        victoryScreen.id = 'victoryScreen';
+        victoryScreen.style.cssText = `
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 255, 0, 0.8);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 1000;
+            font-family: Arial, sans-serif;
+        `;
+        
+        const victoryText = document.createElement('h1');
+        victoryText.textContent = 'Gaz Kaçağı Yok';
+        victoryText.style.cssText = `
+            font-size: 80px;
+            color: white;
+            text-shadow: 0 0 20px black;
+            margin-bottom: 20px;
+            animation: bounce 1s infinite;
+        `;
+        
+        const congratsText = document.createElement('h2');
+        congratsText.textContent = 'Tebrikler!';
+        congratsText.style.cssText = `
+            font-size: 60px;
+            color: white;
+            text-shadow: 0 0 15px black;
+            margin-bottom: 30px;
+            animation: pulse 1.5s infinite;
+        `;
+        
+        const restartButton = document.createElement('button');
+        restartButton.textContent = 'Yeniden Başla';
+        restartButton.style.cssText = `
+            padding: 20px 40px;
+            font-size: 24px;
+            background: white;
+            border: none;
+            border-radius: 10px;
+            cursor: pointer;
+            margin-top: 30px;
+        `;
+        restartButton.onclick = () => location.reload();
+        
+        victoryScreen.appendChild(victoryText);
+        victoryScreen.appendChild(congratsText);
+        victoryScreen.appendChild(restartButton);
+        document.body.appendChild(victoryScreen);
+        
+        // Add victory animations
+        const style = document.createElement('style');
+        style.textContent = `
+            @keyframes bounce {
+                0%, 100% { transform: translateY(0); }
+                50% { transform: translateY(-20px); }
+            }
+            @keyframes pulse {
+                0%, 100% { transform: scale(1); }
+                50% { transform: scale(1.1); }
+            }
+        `;
+        document.head.appendChild(style);
+    }
+    
     playExplosionSound() {
         if (!this.audioContext) return;
         
@@ -1212,6 +1810,60 @@ class GasSimulation {
         oscillator.stop(this.audioContext.currentTime + 1);
     }
     
+    playDeathSound() {
+        if (!this.audioContext) return;
+        
+        const oscillator = this.audioContext.createOscillator();
+        const gainNode = this.audioContext.createGain();
+        
+        oscillator.connect(gainNode);
+        gainNode.connect(this.audioContext.destination);
+        
+        oscillator.frequency.setValueAtTime(300, this.audioContext.currentTime);
+        oscillator.frequency.exponentialRampToValueAtTime(50, this.audioContext.currentTime + 2);
+        oscillator.type = 'sine';
+        
+        gainNode.gain.setValueAtTime(0.3, this.audioContext.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.01, this.audioContext.currentTime + 2);
+        
+        oscillator.start(this.audioContext.currentTime);
+        oscillator.stop(this.audioContext.currentTime + 2);
+    }
+    
+    playVictorySound() {
+        if (!this.audioContext) return;
+        
+        // Create a triumphant victory sound with multiple oscillators
+        const playNote = (frequency, startTime, duration) => {
+            const oscillator = this.audioContext.createOscillator();
+            const gainNode = this.audioContext.createGain();
+            
+            oscillator.connect(gainNode);
+            gainNode.connect(this.audioContext.destination);
+            
+            oscillator.frequency.setValueAtTime(frequency, this.audioContext.currentTime + startTime);
+            oscillator.type = 'sine';
+            
+            gainNode.gain.setValueAtTime(0.2, this.audioContext.currentTime + startTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, this.audioContext.currentTime + startTime + duration);
+            
+            oscillator.start(this.audioContext.currentTime + startTime);
+            oscillator.stop(this.audioContext.currentTime + startTime + duration);
+        };
+        
+        // Play a victory melody
+        const melody = [
+            { note: 523.25, time: 0, duration: 0.2 }, // C5
+            { note: 659.25, time: 0.2, duration: 0.2 }, // E5
+            { note: 783.99, time: 0.4, duration: 0.2 }, // G5
+            { note: 1046.50, time: 0.6, duration: 0.4 }, // C6 (high)
+        ];
+        
+        melody.forEach(({ note, time, duration }) => {
+            playNote(note, time, duration);
+        });
+    }
+    
     updateGasSystem() {
         // Environment effects from door and window
         const ventilationActive = (this.door && this.door.userData.isOpen) || (this.window && this.window.userData.isOpen);
@@ -1228,8 +1880,17 @@ class GasSimulation {
             this.gasLevel = Math.max(0, this.gasLevel - 0.15);
         }
         
+        // Update poisoning effects based on gas level
+        this.updatePoisoningEffects();
+        
+        // Check if gas level reached 100% and trigger death screen
+        if (this.gasLevel >= 100 && this.gameStarted) {
+            this.triggerDeathByGas();
+        }
+        
         // Update UI
         this.updateGasIndicator();
+        this.updateHealthBar();
         
         // Update particles with continuous emission (no gas source dependency)
         this.updateParticles(ventilationActive, false);
@@ -1354,6 +2015,154 @@ class GasSimulation {
         this.particles.material.opacity = 0.1 + (this.gasLevel / 100) * 0.4;
     }
     
+    updatePoisoningEffects() {
+        // Calculate poisoning level based on gas exposure - match gas level rate
+        if (this.gasLevel > 10 && !this.maskProtectionActive) {
+            this.poisoningLevel = Math.min(100, this.poisoningLevel + this.gasLevel * 0.01);
+            this.playerHealth = Math.max(0, 100 - this.poisoningLevel);
+        } else {
+            // Slowly recover when gas level is low or mask is worn
+            this.poisoningLevel = Math.max(0, this.poisoningLevel - this.gasLevel * 0.005);
+            this.playerHealth = Math.min(100, this.playerHealth + this.gasLevel * 0.002);
+        }
+        
+        // Add visual poisoning effects
+        this.addPoisoningVisuals();
+    }
+    
+    updateHealthBar() {
+        const healthBar = document.getElementById('healthBar');
+        if (healthBar) {
+            const healthPercent = Math.max(0, this.playerHealth);
+            healthBar.style.width = healthPercent + '%';
+            
+            // Change color based on health level
+            if (healthPercent > 70) {
+                healthBar.style.background = 'linear-gradient(to right, #4caf50, #45a049)';
+            } else if (healthPercent > 40) {
+                healthBar.style.background = 'linear-gradient(to right, #ff9800, #ff6b35)';
+            } else {
+                healthBar.style.background = 'linear-gradient(to right, #f44336, #d32f2f)';
+            }
+        }
+    }
+    
+    addPoisoningVisuals() {
+        // Update camera effects based on poisoning level
+        if (this.poisoningLevel > 15) {
+            // Add slow camera shake for poisoning
+            const currentTime = Date.now();
+            if (currentTime - this.lastPoisoningTime > 100) { // Only shake every 100ms
+                this.camera.position.x += (Math.random() - 0.5) * 0.005;
+                this.camera.position.y += (Math.random() - 0.5) * 0.002;
+                this.lastPoisoningTime = currentTime;
+            }
+        }
+        
+        // Add vision blur effect at 50% health
+        if (this.playerHealth < 50) {
+            this.addVisionBlur();
+        } else {
+            this.removeVisionBlur();
+        }
+        
+        // Update poisoning symptoms text
+        this.updatePoisoningSymptoms();
+    }
+    
+    addVisionBlur() {
+        // Add blur effect to camera
+        if (!this.originalCameraFov) {
+            this.originalCameraFov = this.camera.fov;
+        }
+        
+        // Gradually increase blur based on health
+        const targetFov = Math.max(30, this.originalCameraFov - (50 - this.playerHealth) * 0.6);
+        this.camera.fov += (targetFov - this.camera.fov) * 0.05;
+        
+        // Add slight camera movement for disorientation
+        this.camera.rotation.z += (Math.random() - 0.5) * 0.001;
+    }
+    
+    removeVisionBlur() {
+        // Restore normal camera FOV
+        if (this.originalCameraFov) {
+            const targetFov = this.originalCameraFov;
+            this.camera.fov += (targetFov - this.camera.fov) * 0.1;
+            
+            if (Math.abs(this.camera.fov - this.originalCameraFov) < 0.5) {
+                this.camera.fov = this.originalCameraFov;
+            }
+        }
+    }
+    
+    updatePoisoningSymptoms() {
+        const symptomsText = document.getElementById('symptomsText');
+        if (!symptomsText) return;
+        
+        let symptoms = [];
+        let urgency = '';
+        
+        if (this.poisoningLevel > 15) {
+            symptoms.push('🔥 Baş ağrısı');
+            urgency = 'HAFİFLE ET!';
+        }
+        
+        if (this.poisoningLevel > 30) {
+            symptoms.push('😰 Bulanık');
+            urgency = 'PENCEREYİ AÇ!';
+        }
+        
+        if (this.poisoningLevel > 50) {
+            symptoms.push('💨 Nefes darlığı');
+            urgency = 'DERHAL HAVA AL!';
+        }
+        
+        if (this.poisoningLevel > 70) {
+            symptoms.push('😵 Baş dönmesi');
+            urgency = 'BİLİNCİ YERİNE GİT!';
+        }
+        
+        // Update symptoms display
+        symptomsText.innerHTML = `
+            <div style="color: white; font-size: 12px; text-shadow: 1px 1px 2px black;">
+                ${urgency ? `<div style="font-weight: bold; margin-bottom: 8px; color: ${this.getUrgencyColor(urgency)};">${urgency}</div>` : ''}
+                ${symptoms.map(s => `<div style="margin: 3px 0;">${s}</div>`).join('')}
+            </div>
+        `;
+    }
+    
+    getUrgencyColor(urgency) {
+        if (urgency.includes('SON')) return '#ff0000';
+        if (urgency.includes('DERHAL')) return '#ff6600';
+        if (urgency.includes('HAFİFLE')) return '#ff9900';
+        if (urgency.includes('PENCEREYİ')) return '#ffcc00';
+        return '#ffffff';
+    }
+    
+    toggleGasMask() {
+        if (!this.gasMask) return;
+        
+        this.gasMask.userData.isWorn = !this.gasMask.userData.isWorn;
+        
+        // Add visual feedback
+        if (this.gasMask.userData.isWorn) {
+            // Mask is now worn - hide it and enable protection
+            this.gasMask.visible = false;
+            
+            // Enable health protection
+            this.maskProtectionActive = true;
+            console.log('Gas mask equipped - health protected');
+        } else {
+            // Mask is now off - show it and disable protection
+            this.gasMask.visible = true;
+            
+            // Disable health protection
+            this.maskProtectionActive = false;
+            console.log('Gas mask removed - health vulnerable');
+        }
+    }
+    
     updateGasIndicator() {
         const gasLevelElement = document.getElementById('gasLevel');
         gasLevelElement.style.width = this.gasLevel + '%';
@@ -1459,7 +2268,10 @@ class GasSimulation {
         if (!this.controls.isLocked) return;
         
         const direction = new THREE.Vector3();
-        const speed = 0.05;
+        // Adjust speed based on health level
+        const baseSpeed = 0.05;
+        const healthMultiplier = Math.max(0.2, this.playerHealth / 100);
+        const speed = baseSpeed * healthMultiplier;
         
         direction.z = Number(this.moveForward) - Number(this.moveBackward);
         direction.x = Number(this.moveRight) - Number(this.moveLeft);
@@ -1526,6 +2338,13 @@ class GasSimulation {
                 case 'window':
                     hintText += object.userData.isOpen ? 'close window' : 'open window';
                     break;
+                case 'gasMask':
+                    if (object.userData.isWorn) {
+                        hintText += 'remove mask';
+                    } else {
+                        hintText += 'wear mask';
+                    }
+                    break;
                 default:
                     break;
             }
@@ -1546,11 +2365,17 @@ class GasSimulation {
     animate() {
         requestAnimationFrame(() => this.animate());
         
-        this.updateMovement();
-        this.updateGasSystem();
-        this.updateGasDetector();
-        this.updateSmokeEffect();
-        this.checkInteractionHints();
+        // Update room tour if active
+        if (this.roomTourActive) {
+            this.updateRoomTour();
+        } else {
+            // Only update game systems when tour is not active
+            this.updateMovement();
+            this.updateGasSystem();
+            this.updateGasDetector();
+            this.updateSmokeEffect();
+            this.checkInteractionHints();
+        }
         
         // No fan rotation in room-based setup
         
