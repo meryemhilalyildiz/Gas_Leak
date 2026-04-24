@@ -1,0 +1,28 @@
+{
+  "name": "gas-leak-simulation",
+  "version": "1.0.0",
+  "description": "Three.js FPS-style gas simulation in kitchen environment",
+  "main": "index.html",
+  "scripts": {
+    "dev": "vite --open",
+    "start": "vite --open",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "keywords": [
+    "threejs",
+    "fps",
+    "simulation",
+    "gas",
+    "particles"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "three": "^0.136.0"
+  },
+  "devDependencies": {
+    "http-server": "^14.1.1",
+    "vite": "^8.0.10"
+  }
+}

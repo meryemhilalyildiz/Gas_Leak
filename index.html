@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gas Leak Simulation - FPS Kitchen</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: #000;
+            font-family: Arial, sans-serif;
+        }
+        
+        #canvas {
+            display: block;
+        }
+        
+        #info {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 10px;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+        
+        #crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 20px;
+            height: 20px;
+            border: 2px solid white;
+            border-radius: 50%;
+            pointer-events: none;
+        }
+        
+        #instructions {
+            position: absolute;
+            bottom: 10px;
+            left: 10px;
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 10px;
+            border-radius: 5px;
+            font-size: 12px;
+        }
+        
+        #gasIndicator {
+            position: absolute;
+            top: 60px;
+            right: 10px;
+            width: 300px;
+            height: 30px;
+            background: rgba(0, 0, 0, 0.7);
+            border: 2px solid white;
+            border-radius: 15px;
+            overflow: hidden;
+        }
+        
+        #gasLevel {
+            height: 100%;
+            width: 0%;
+            background: linear-gradient(to right, #ff6b35, #f77b00, #d32f2f);
+            transition: width 0.3s ease;
+            border-radius: 13px;
+        }
+        
+        #gasControlButton {
+            position: absolute;
+            top: 100px;
+            right: 10px;
+            padding: 12px 24px;
+            font-size: 16px;
+            font-weight: bold;
+            background: linear-gradient(45deg, #ff6b6b, #ee5a24);
+            color: white;
+            border: 2px solid white;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            z-index: 100;
+        }
+        
+        #gasControlButton:hover {
+            transform: scale(1.05);
+            box-shadow: 0 5px 15px rgba(238, 90, 36, 0.4);
+        }
+        
+        #gasControlButton.gas-off {
+            background: linear-gradient(45deg, #4caf50, #45a049);
+        }
+        
+        #interactionHint {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 10px 20px;
+            border-radius: 5px;
+            font-size: 16px;
+            pointer-events: none;
+            display: none;
+        }
+        
+        #startScreen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.9);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            z-index: 1000;
+        }
+        
+        #startButton {
+            padding: 20px 40px;
+            font-size: 24px;
+            background: linear-gradient(45deg, #ff6b6b, #ee5a24);
+            color: white;
+            border: none;
+            border-radius: 10px;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+            margin-top: 20px;
+        }
+        
+        #startButton:hover {
+            transform: scale(1.05);
+            box-shadow: 0 10px 30px rgba(238, 90, 36, 0.5);
+        }
+        
+        #startTitle {
+            font-size: 48px;
+            margin-bottom: 20px;
+            text-align: center;
+        }
+        
+        #startDescription {
+            font-size: 18px;
+            text-align: center;
+            max-width: 600px;
+            line-height: 1.5;
+        }
+        
+        #redFlash {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(255, 0, 0, 0.3);
+            pointer-events: none;
+            display: none;
+            z-index: 999;
+        }
+        
+        #redFlash.flashing {
+            display: block;
+            animation: flash 0.5s infinite;
+        }
+        
+        @keyframes flash {
+            0%, 100% { opacity: 0.3; }
+            50% { opacity: 0.6; }
+        }
+    </style>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+    
+    <div id="startScreen">
+        <h1 id="startTitle">Gaz Kaçağı Simülasyonu</h1>
+        <p id="startDescription">
+            Mutfaktaki gaz kaçağını tespit edin ve güvenli bir şekilde çözün.
+            Gaz kaynağı açık olarak başlayacaktır. Hareket etmek için WASD, 
+            etkileşim için E tuşunu kullanın.
+        </p>
+        <button id="startButton">Senaryoyu Başlat</button>
+    </div>
+    
+    <div id="info">
+        <div>FPS Gas Simulation</div>
+        <div>Click to lock pointer</div>
+    </div>
+    
+    <div id="crosshair"></div>
+    
+    <div id="instructions">
+        <div>WASD - Move</div>
+        <div>Mouse - Look</div>
+        <div>E - Interact</div>
+        <div>ESC - Exit pointer lock</div>
+    </div>
+    
+    <div id="gasIndicator">
+        <div id="gasLevel"></div>
+    </div>
+    
+    <button id="gasControlButton">Gaz Kaynağını Kapat</button>
+    
+    <div id="interactionHint">Press E to interact</div>
+    
+    <div id="redFlash"></div>
+    
+    <script type="module" src="js/main.js"></script>
+</body>
+</html>
