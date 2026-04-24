@@ -19,6 +19,7 @@ class GasSimulation {
         this.door = null;
         this.window = null;
         this.gasDetector = null;
+        this.lighter = null;
         // Fan is removed for room-based setup
         
         // Collision boundaries
@@ -55,10 +56,12 @@ class GasSimulation {
         this.setupControls();
         this.setupInteractionSystem();
         this.loadKitchenModel();
+        this.loadLighterModel();
+        this.createGasButton();
         this.createGasParticleSystem();
+        this.createSmokeEffect();
         this.setupEventListeners();
         this.setupStartScreen();
-        this.setupGasControlButton();
         this.setupAlarmSound();
         // Don't start animation until user clicks start button
         if (this.gameStarted) {
@@ -209,6 +212,85 @@ class GasSimulation {
                 this.createGasParticleSystem();
             }
         );
+    }
+    
+    loadLighterModel() {
+        const loader = new GLTFLoader();
+        loader.load(
+            'assets/lighter.glb',
+            (gltf) => {
+                const lighter = gltf.scene;
+                
+                // Scale and position the lighter
+                lighter.scale.set(0.2, 0.2, 0.2);
+                lighter.position.set(0, 8.5, 9);
+                lighter.rotation.z = Math.PI / 2;
+                
+                // Enable shadows
+                lighter.traverse((child) => {
+                    if (child.isMesh) {
+                        child.castShadow = true;
+                        child.receiveShadow = true;
+                    }
+                });
+                
+                // Tag as interactable
+                lighter.userData = {
+                    type: 'lighter',
+                    interactable: true
+                };
+                
+                this.lighter = lighter;
+                this.scene.add(lighter);
+                
+                // Add all child meshes to interactable objects for raycasting
+                lighter.traverse((child) => {
+                    if (child.isMesh) {
+                        child.userData = {
+                            type: 'lighter',
+                            interactable: true
+                        };
+                        this.interactableObjects.push(child);
+                    }
+                });
+                
+                console.log('Lighter loaded successfully at position:', lighter.position);
+                console.log('Interactable objects count:', this.interactableObjects.length);
+            },
+            (progress) => {
+                console.log('Loading lighter progress:', (progress.loaded / progress.total * 100) + '%');
+            },
+            (error) => {
+                console.error('Error loading lighter model:', error);
+            }
+        );
+    }
+    
+    createGasButton() {
+        // Create a 3D gas control button
+        const buttonGeometry = new THREE.CylinderGeometry(0.3, 0.3, 0.1, 32);
+        const buttonMaterial = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            metalness: 0.5,
+            roughness: 0.5
+        });
+        
+        this.gasButton = new THREE.Mesh(buttonGeometry, buttonMaterial);
+        this.gasButton.position.set(-4.3, 8.3, 26); // User will adjust position
+        this.gasButton.rotation.x = Math.PI ; // Face upward
+        this.gasButton.castShadow = true;
+        this.gasButton.receiveShadow = true;
+        
+        // Tag as interactable
+        this.gasButton.userData = {
+            type: 'gasButton',
+            interactable: true
+        };
+        
+        this.scene.add(this.gasButton);
+        this.interactableObjects.push(this.gasButton);
+        
+        console.log('Gas button created at position:', this.gasButton.position);
     }
     
     tagRoomObjects(room) {
@@ -437,6 +519,22 @@ class GasSimulation {
                 this.scene.add(doorGroup);
                 this.interactableObjects.push(doorGroup);
                 
+                // Add all child meshes to interactable objects for raycasting
+                doorGroup.traverse((child) => {
+                    if (child.isMesh) {
+                        child.userData = {
+                            type: 'door',
+                            interactable: true,
+                            isOpen: false,
+                            originalPosition: doorGroup.position.clone(),
+                            originalRotation: doorGroup.rotation.clone(),
+                            leftDoor: leftDoor,
+                            rightDoor: rightDoor
+                        };
+                        this.interactableObjects.push(child);
+                    }
+                });
+                
                 console.log('Door model loaded successfully:', {
                     leftDoor: !!leftDoor,
                     rightDoor: !!rightDoor
@@ -482,6 +580,20 @@ class GasSimulation {
                 this.window = window;
                 this.scene.add(window);
                 this.interactableObjects.push(window);
+                
+                // Add all child meshes to interactable objects for raycasting
+                window.traverse((child) => {
+                    if (child.isMesh) {
+                        child.userData = {
+                            type: 'window',
+                            interactable: true,
+                            isOpen: false,
+                            originalPosition: window.position.clone(),
+                            originalRotation: window.rotation.clone()
+                        };
+                        this.interactableObjects.push(child);
+                    }
+                });
                 
                 console.log('Window model loaded successfully');
             },
@@ -672,6 +784,74 @@ class GasSimulation {
         this.activeParticles = 0;
     }
     
+    createSmokeEffect() {
+        const smokeCount = 2000;
+        const smokeGeometry = new THREE.BufferGeometry();
+        const smokePositions = new Float32Array(smokeCount * 3);
+        const smokeVelocities = [];
+        
+        // User will adjust this position
+        this.smokePosition = new THREE.Vector3(-2.8, 8.3, 26);
+        
+        for (let i = 0; i < smokeCount; i++) {
+            smokePositions[i * 3] = this.smokePosition.x;
+            smokePositions[i * 3 + 1] = this.smokePosition.y;
+            smokePositions[i * 3 + 2] = this.smokePosition.z;
+            
+            smokeVelocities.push({
+                x: (Math.random() - 0.5) * 0.05,
+                y: Math.random() * 0.03 + 0.02,
+                z: (Math.random() - 0.5) * 0.05
+            });
+        }
+        
+        smokeGeometry.setAttribute('position', new THREE.BufferAttribute(smokePositions, 3));
+        
+        const smokeMaterial = new THREE.PointsMaterial({
+            color: 0x888888,
+            size: 0.5,
+            transparent: true,
+            opacity: 0.4,
+            blending: THREE.NormalBlending
+        });
+        
+        this.smokeParticles = new THREE.Points(smokeGeometry, smokeMaterial);
+        this.smokeParticles.userData = { velocities: smokeVelocities };
+        this.scene.add(this.smokeParticles);
+        
+        console.log('Smoke effect created at position:', this.smokePosition);
+    }
+    
+    updateSmokeEffect() {
+        if (!this.smokeParticles) return;
+        
+        // Hide smoke when gas is off
+        if (!this.gasSourceActive) {
+            this.smokeParticles.visible = false;
+            return;
+        }
+        
+        this.smokeParticles.visible = true;
+        
+        const positions = this.smokeParticles.geometry.attributes.position.array;
+        const velocities = this.smokeParticles.userData.velocities;
+        
+        for (let i = 0; i < velocities.length; i++) {
+            positions[i * 3] += velocities[i].x;
+            positions[i * 3 + 1] += velocities[i].y;
+            positions[i * 3 + 2] += velocities[i].z;
+            
+            // Reset particle if it goes too high
+            if (positions[i * 3 + 1] > this.smokePosition.y + 5) {
+                positions[i * 3] = this.smokePosition.x;
+                positions[i * 3 + 1] = this.smokePosition.y;
+                positions[i * 3 + 2] = this.smokePosition.z;
+            }
+        }
+        
+        this.smokeParticles.geometry.attributes.position.needsUpdate = true;
+    }
+    
     setupStartScreen() {
         const startButton = document.getElementById('startButton');
         const startScreen = document.getElementById('startScreen');
@@ -705,9 +885,9 @@ class GasSimulation {
         gainNode.connect(this.audioContext.destination);
         
         oscillator.frequency.value = frequency;
-        oscillator.type = 'sine';
+        oscillator.type = 'square';
         
-        gainNode.gain.setValueAtTime(0.1, this.audioContext.currentTime);
+        gainNode.gain.setValueAtTime(0.15, this.audioContext.currentTime);
         gainNode.gain.exponentialRampToValueAtTime(0.01, this.audioContext.currentTime + duration / 1000);
         
         oscillator.start(this.audioContext.currentTime);
@@ -770,7 +950,20 @@ class GasSimulation {
     }
     
     toggleObject(object) {
-        const userData = object.userData;
+        // If object is a child mesh, find the parent with the correct type
+        let targetObject = object;
+        let current = object;
+        
+        // Traverse up to find the parent with userData.type
+        while (current.parent) {
+            if (current.parent.userData && current.parent.userData.type) {
+                targetObject = current.parent;
+                break;
+            }
+            current = current.parent;
+        }
+        
+        const userData = targetObject.userData;
         
         switch (userData.type) {
             case 'gasSource':
@@ -798,107 +991,241 @@ class GasSimulation {
                 }
                 break;
                 
+            case 'lighter':
+                // Trigger explosion if gas is active
+                if (this.gasSourceActive) {
+                    this.triggerExplosion();
+                } else {
+                    console.log('Lighter used but gas is off - no explosion');
+                }
+                break;
+                
+            case 'gasButton':
+                // Toggle gas source
+                this.gasSourceActive = !this.gasSourceActive;
+                // Visual feedback - change button color
+                if (this.gasSourceActive) {
+                    object.material.color.setHex(0xff0000); // Red when gas is on
+                } else {
+                    object.material.color.setHex(0x00ff00); // Green when gas is off
+                }
+                console.log('Gas source is now:', this.gasSourceActive ? 'ON' : 'OFF');
+                break;
+                
             case 'door':
                 userData.isOpen = !userData.isOpen;
                 console.log('Door toggle:', userData.isOpen);
                 console.log('Left door:', !!userData.leftDoor, 'Right door:', !!userData.rightDoor);
                 
-                // Handle dual-door system
-                if (userData.leftDoor && userData.rightDoor) {
-                    console.log('Using dual-door system');
-                    if (userData.isOpen) {
-                        // Open: show left door, hide right door
-                        console.log('Opening door - showing left, hiding right');
-                        userData.leftDoor.visible = true;
-                        userData.rightDoor.visible = false;
-                    } else {
-                        // Closed: show right door, hide left door
-                        console.log('Closing door - showing right, hiding left');
-                        userData.leftDoor.visible = false;
-                        userData.rightDoor.visible = true;
-                    }
-                } else {
-                    console.log('Using fallback rotation system');
-                    // Fallback to rotation for single door
-                    if (userData.isOpen) {
-                        // Animate door opening - rotate on Y axis
-                        if (userData.originalRotation) {
-                            object.rotation.y = userData.originalRotation.y + Math.PI / 2;
-                        } else {
-                            object.rotation.y += Math.PI / 2;
-                        }
-                    } else {
-                        // Close door - return to original rotation
-                        if (userData.originalRotation) {
-                            object.rotation.copy(userData.originalRotation);
-                        } else {
-                            object.rotation.y = 0;
-                        }
-                    }
+                // Update the main door object's userData
+                if (this.door && this.door.userData) {
+                    this.door.userData.isOpen = userData.isOpen;
                 }
+                
+                // Animate door rotation
+                this.animateDoor(object, userData.isOpen);
                 break;
                 
             case 'window':
                 userData.isOpen = !userData.isOpen;
-                if (userData.isOpen) {
-                    // Animate window opening - slide or rotate
-                    if (userData.originalPosition) {
-                        object.position.x = userData.originalPosition.x + 0.5;
-                    } else {
-                        object.position.x += 0.5;
-                    }
-                    // Make more transparent and blue when open
-                    object.traverse((child) => {
-                        if (child.material) {
-                            console.log('Changing window material:', child.name, child.material);
-                            child.material.transparent = true;
-                            child.material.opacity = 0.8;
-                            child.material.color = new THREE.Color(0x0066CC); // Bright blue
-                            child.material.emissive = new THREE.Color(0x002244); // Add glow
-                            child.material.emissiveIntensity = 0.3;
-                            child.material.needsUpdate = true;
-                        }
-                    });
-                } else {
-                    // Close window
-                    if (userData.originalPosition) {
-                        object.position.copy(userData.originalPosition);
-                    } else {
-                        object.position.x -= 0.5;
-                    }
-                    // Reset opacity and color
-                    object.traverse((child) => {
-                        if (child.material) {
-                            console.log('Resetting window material:', child.name);
-                            child.material.transparent = true;
-                            child.material.opacity = 0.6;
-                            child.material.color = new THREE.Color(0x87CEEB); // Original sky blue
-                            child.material.emissive = new THREE.Color(0x000000); // Remove glow
-                            child.material.emissiveIntensity = 0;
-                            child.material.needsUpdate = true;
-                        }
-                    });
+                
+                // Update the main window object's userData
+                if (this.window && this.window.userData) {
+                    this.window.userData.isOpen = userData.isOpen;
                 }
+                
+                // Simply hide/show the window instead of animating
+                object.visible = !userData.isOpen;
+                
+                // Also hide all child meshes
+                object.traverse((child) => {
+                    if (child.isMesh) {
+                        child.visible = !userData.isOpen;
+                    }
+                });
                 break;
         }
         
         console.log(`Toggled ${userData.type}:`, userData);
     }
     
-    updateGasSystem() {
-        // Only increase gas level if gas source is active
-        if (this.gasSourceActive) {
-            this.gasLevel = Math.min(100, this.gasLevel + 0.08); // Slightly faster increase
-        } else {
-            // Slowly decrease gas level when source is off
-            this.gasLevel = Math.max(0, this.gasLevel - 0.03);
+    animateDoor(door, isOpen) {
+        // Simply hide/show the door instead of rotating
+        door.visible = !isOpen;
+        
+        // Also hide all child meshes
+        door.traverse((child) => {
+            if (child.isMesh) {
+                child.visible = !isOpen;
+            }
+        });
+    }
+    
+    triggerExplosion() {
+        // Stop the game
+        this.controls.unlock();
+        this.gameStarted = false;
+        
+        // Create explosion visual effect
+        this.createExplosionEffect();
+        
+        // Show "ÖLDÜN" message
+        this.showDeathScreen();
+        
+        // Play explosion sound
+        this.playExplosionSound();
+    }
+    
+    createExplosionEffect() {
+        // Create explosion particles
+        const explosionGeometry = new THREE.BufferGeometry();
+        const explosionCount = 500;
+        const positions = new Float32Array(explosionCount * 3);
+        const velocities = [];
+        
+        for (let i = 0; i < explosionCount; i++) {
+            positions[i * 3] = this.camera.position.x;
+            positions[i * 3 + 1] = this.camera.position.y;
+            positions[i * 3 + 2] = this.camera.position.z;
+            
+            velocities.push({
+                x: (Math.random() - 0.5) * 10,
+                y: (Math.random() - 0.5) * 10,
+                z: (Math.random() - 0.5) * 10
+            });
         }
         
+        explosionGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        
+        const explosionMaterial = new THREE.PointsMaterial({
+            color: 0xFF4400,
+            size: 0.5,
+            transparent: true,
+            opacity: 1
+        });
+        
+        this.explosionParticles = new THREE.Points(explosionGeometry, explosionMaterial);
+        this.explosionParticles.userData = { velocities: velocities };
+        this.scene.add(this.explosionParticles);
+        
+        // Animate explosion
+        this.animateExplosion();
+    }
+    
+    animateExplosion() {
+        if (!this.explosionParticles) return;
+        
+        const positions = this.explosionParticles.geometry.attributes.position.array;
+        const velocities = this.explosionParticles.userData.velocities;
+        
+        for (let i = 0; i < velocities.length; i++) {
+            positions[i * 3] += velocities[i].x * 0.05;
+            positions[i * 3 + 1] += velocities[i].y * 0.05;
+            positions[i * 3 + 2] += velocities[i].z * 0.05;
+        }
+        
+        this.explosionParticles.geometry.attributes.position.needsUpdate = true;
+        this.explosionParticles.material.opacity -= 0.02;
+        
+        if (this.explosionParticles.material.opacity > 0) {
+            requestAnimationFrame(() => this.animateExplosion());
+        } else {
+            this.scene.remove(this.explosionParticles);
+        }
+    }
+    
+    showDeathScreen() {
+        // Create death screen overlay
+        const deathScreen = document.createElement('div');
+        deathScreen.id = 'deathScreen';
+        deathScreen.style.cssText = `
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(255, 0, 0, 0.8);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 1000;
+            font-family: Arial, sans-serif;
+        `;
+        
+        const deathText = document.createElement('h1');
+        deathText.textContent = 'ÖLDÜN';
+        deathText.style.cssText = `
+            font-size: 120px;
+            color: white;
+            text-shadow: 0 0 20px black;
+            margin-bottom: 20px;
+            animation: shake 0.5s infinite;
+        `;
+        
+        const restartButton = document.createElement('button');
+        restartButton.textContent = 'Yeniden Başla';
+        restartButton.style.cssText = `
+            padding: 20px 40px;
+            font-size: 24px;
+            background: white;
+            border: none;
+            border-radius: 10px;
+            cursor: pointer;
+            margin-top: 30px;
+        `;
+        restartButton.onclick = () => location.reload();
+        
+        deathScreen.appendChild(deathText);
+        deathScreen.appendChild(restartButton);
+        document.body.appendChild(deathScreen);
+        
+        // Add shake animation
+        const style = document.createElement('style');
+        style.textContent = `
+            @keyframes shake {
+                0%, 100% { transform: translateX(0); }
+                25% { transform: translateX(-10px); }
+                75% { transform: translateX(10px); }
+            }
+        `;
+        document.head.appendChild(style);
+    }
+    
+    playExplosionSound() {
+        if (!this.audioContext) return;
+        
+        const oscillator = this.audioContext.createOscillator();
+        const gainNode = this.audioContext.createGain();
+        
+        oscillator.connect(gainNode);
+        gainNode.connect(this.audioContext.destination);
+        
+        oscillator.frequency.setValueAtTime(100, this.audioContext.currentTime);
+        oscillator.frequency.exponentialRampToValueAtTime(20, this.audioContext.currentTime + 1);
+        oscillator.type = 'sawtooth';
+        
+        gainNode.gain.setValueAtTime(0.5, this.audioContext.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.01, this.audioContext.currentTime + 1);
+        
+        oscillator.start(this.audioContext.currentTime);
+        oscillator.stop(this.audioContext.currentTime + 1);
+    }
+    
+    updateGasSystem() {
         // Environment effects from door and window
         const ventilationActive = (this.door && this.door.userData.isOpen) || (this.window && this.window.userData.isOpen);
         
-        if (ventilationActive) {
-            this.gasLevel = Math.max(0, this.gasLevel - 0.8);
+        // Only increase gas level if gas source is active
+        if (this.gasSourceActive) {
+            // Slower increase when door/window is open
+            const increaseRate = ventilationActive ? 0.03 : 0.08;
+            this.gasLevel = Math.min(100, this.gasLevel + increaseRate);
+        }
+        
+        // Only decrease gas if ventilation is active AND gas source is off
+        if (ventilationActive && !this.gasSourceActive) {
+            this.gasLevel = Math.max(0, this.gasLevel - 0.15);
         }
         
         // Update UI
@@ -1222,6 +1549,7 @@ class GasSimulation {
         this.updateMovement();
         this.updateGasSystem();
         this.updateGasDetector();
+        this.updateSmokeEffect();
         this.checkInteractionHints();
         
         // No fan rotation in room-based setup

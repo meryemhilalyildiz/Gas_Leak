@@ -53,14 +53,14 @@
         
         #gasIndicator {
             position: absolute;
-            top: 60px;
+            top: 85px;
             right: 10px;
             width: 300px;
             height: 30px;
             background: rgba(0, 0, 0, 0.7);
             border: 2px solid white;
             border-radius: 15px;
-            overflow: hidden;
+            overflow: visible;
         }
         
         #gasLevel {
@@ -69,6 +69,34 @@
             background: linear-gradient(to right, #ff6b35, #f77b00, #d32f2f);
             transition: width 0.3s ease;
             border-radius: 13px;
+            position: relative;
+        }
+        
+        .gasMarker {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            width: 2px;
+            background: white;
+            z-index: 2;
+        }
+        
+        .gasMarkerLabel {
+            position: absolute;
+            top: -20px;
+            font-size: 12px;
+            color: white;
+            font-weight: bold;
+            transform: translateX(-50%);
+        }
+        
+        #gasIndicatorLabel {
+            position: absolute;
+            top: -45px;
+            left: 0;
+            font-size: 18px;
+            color: white;
+            font-weight: bold;
         }
         
         #gasControlButton {
@@ -206,10 +234,15 @@
     </div>
     
     <div id="gasIndicator">
+        <div id="gasIndicatorLabel">Gaz Seviyesi:</div>
+        <div class="gasMarker" style="left: 20%;">
+            <div class="gasMarkerLabel">20%</div>
+        </div>
+        <div class="gasMarker" style="left: 70%;">
+            <div class="gasMarkerLabel">70%</div>
+        </div>
         <div id="gasLevel"></div>
     </div>
-    
-    <button id="gasControlButton">Gaz Kaynağını Kapat</button>
     
     <div id="interactionHint">Press E to interact</div>
     
